@@ -31,8 +31,8 @@ st.markdown("""
     .hero-container {
         background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
         border-radius: 16px;
-        padding: 28px 32px;
-        margin-bottom: 24px;
+        padding: 24px 28px;
+        margin-bottom: 20px;
         color: white;
         border: 1px solid #334155;
     }
@@ -44,7 +44,7 @@ st.markdown("""
         letter-spacing: -0.02em;
     }
     .hero-subtitle {
-        font-size: 1.05rem;
+        font-size: 1.02rem;
         color: #94A3B8;
         margin-bottom: 0;
         line-height: 1.5;
@@ -167,15 +167,29 @@ st.markdown("""
 
 
 def get_configured_api_key():
-    """Retrieve API key from environment, secrets, or sidebar."""
-    if "gemini_api_key" in st.session_state and st.session_state.gemini_api_key:
-        return st.session_state.gemini_api_key
-    if os.getenv("GEMINI_API_KEY"):
-        return os.getenv("GEMINI_API_KEY")
-    if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
-        return st.secrets["GEMINI_API_KEY"]
+    """Retrieve API key from session state, environment, or Streamlit secrets safely."""
+    # 1. Check Streamlit Session State
+    if st.session_state.get("gemini_api_key"):
+        return str(st.session_state["gemini_api_key"]).strip()
+    
+    # 2. Check Environment Variables
+    env_key = os.environ.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
+    if env_key and env_key.strip():
+        return env_key.strip()
+    
+    # 3. Check Streamlit Cloud Secrets safely
+    try:
+        if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
+            sec_key = str(st.secrets["GEMINI_API_KEY"]).strip()
+            if sec_key:
+                return sec_key
+    except Exception:
+        pass
+
     return None
 
+
+active_key = get_configured_api_key()
 
 # Sidebar Controls
 with st.sidebar:
@@ -185,17 +199,20 @@ with st.sidebar:
     sidebar_api_key = st.text_input(
         "Gemini API Key",
         type="password",
-        value=get_configured_api_key() or "",
+        value=active_key or "",
         help="Get a free Gemini API key from https://aistudio.google.com/",
         placeholder="AIzaSy...",
+        key="sidebar_key_field"
     )
     if sidebar_api_key:
-        st.session_state.gemini_api_key = sidebar_api_key
-        os.environ["GEMINI_API_KEY"] = sidebar_api_key
+        clean_k = sidebar_api_key.strip()
+        st.session_state.gemini_api_key = clean_k
+        os.environ["GEMINI_API_KEY"] = clean_k
+        active_key = clean_k
 
     model_option = st.selectbox(
         "Gemini Multimodal Model",
-        options=["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"],
+        options=["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.6-flash", "gemini-3.5-flash"],
         index=0,
         help="Gemini Flash provides ultra-fast multimodal vision and toxicology reasoning."
     )
@@ -210,7 +227,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("""
     **About this tool:**
-    This app uses Google's `google-genai` SDK and Gemini Flash to analyze ingredient labels from food snacks, drinks, soaps, cleansers, and cosmetics.
+    This app uses Google's `google-genai` SDK and Gemini Multimodal Flash to analyze ingredient labels from food snacks, drinks, soaps, cleansers, and cosmetics.
     
     **Evaluations include:**
     - 🟢/🔴 Overall Safety Rating
@@ -228,10 +245,36 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# API Key Validation Check
-active_key = get_configured_api_key()
+
+# Prominent API Key Setup Card on Main Page if missing
 if not active_key:
-    st.warning("🔑 **Gemini API Key Required:** Please enter your Gemini API Key in the left sidebar to start scanning.")
+    with st.container():
+        st.warning("### 🔑 Gemini API Key Required")
+        st.markdown(
+            "To analyze ingredient labels with Gemini Multimodal AI, please paste your Gemini API key below. "
+            "You can get a free key in 10 seconds from [Google AI Studio](https://aistudio.google.com/app/apikey)."
+        )
+        col_key, col_btn = st.columns([3, 1])
+        with col_key:
+            pasted_key = st.text_input(
+                "Paste your Gemini API Key here:",
+                type="password",
+                placeholder="AIzaSy...",
+                label_visibility="collapsed",
+                key="main_key_input"
+            )
+        with col_btn:
+            if st.button("Connect Key 🚀", type="primary", use_container_width=True):
+                if pasted_key and pasted_key.strip():
+                    clean_pk = pasted_key.strip()
+                    st.session_state.gemini_api_key = clean_pk
+                    os.environ["GEMINI_API_KEY"] = clean_pk
+                    st.success("✅ API Key connected successfully!")
+                    st.rerun()
+                else:
+                    st.error("Please paste a valid key starting with AIzaSy...")
+else:
+    st.success("✅ **Gemini AI Connected & Ready!** Take a photo below to analyze ingredients.")
 
 
 # Input Tabs
@@ -280,7 +323,7 @@ with tab_samples:
                     selected_image = Image.open(path)
                     image_source_label = f"Sample: {name}"
             else:
-                st.info(f"Sample '{name}' will be generated shortly.")
+                st.info(f"Sample '{name}' not found.")
 
 
 # Image Preview & Analysis Action
@@ -290,10 +333,7 @@ if selected_image:
     
     with preview_col:
         st.markdown(f"**Captured Label ({image_source_label}):**")
-        if hasattr(selected_image, "getvalue"):
-            st.image(selected_image, use_container_width=True)
-        else:
-            st.image(selected_image, use_container_width=True)
+        st.image(selected_image, use_container_width=True)
             
     with action_col:
         st.markdown("### Ready to Analyze")
@@ -303,14 +343,15 @@ if selected_image:
         analyze_btn = st.button("🔬 Analyze Ingredients Now", type="primary", use_container_width=True)
         
         if analyze_btn:
-            if not active_key:
-                st.error("Please provide a valid Gemini API Key in the sidebar before analyzing.")
+            current_key = get_configured_api_key()
+            if not current_key:
+                st.error("❌ Please provide a valid Gemini API Key above before analyzing.")
             else:
                 with st.spinner("🔍 Reading ingredients and evaluating chemical safety..."):
                     try:
                         report: ProductSafetyReport = analyze_ingredient_image(
                             image_input=selected_image,
-                            api_key=active_key,
+                            api_key=current_key,
                             model_name=model_option,
                             strictness=strictness_mode,
                         )
