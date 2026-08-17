@@ -1,4 +1,3 @@
-[README.md](https://github.com/user-attachments/files/31150616/README.md)
 # 🥗 Good Food: AI Ingredient Safety Expert
 *Created for **AGENT S***
 

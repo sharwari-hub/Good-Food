@@ -1,0 +1,480 @@
+import json
+import os
+import streamlit as st
+from PIL import Image
+from dotenv import load_dotenv
+
+from models import ProductSafetyReport
+from analyzer import analyze_ingredient_image
+
+load_dotenv()
+
+# Set Streamlit Page Configuration
+st.set_page_config(
+    page_title="Good Food | AI Ingredient Safety Expert",
+    page_icon="🥗",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Custom CSS for modern, aesthetic design
+st.markdown("""
+<style>
+    /* Global Styles & Typography */
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    
+    html, body, [class*="css"] {
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    
+    /* Header Section */
+    .hero-container {
+        background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+        border-radius: 16px;
+        padding: 28px 32px;
+        margin-bottom: 24px;
+        color: white;
+        border: 1px solid #334155;
+    }
+    .hero-title {
+        font-size: 2.1rem;
+        font-weight: 800;
+        margin-bottom: 6px;
+        color: #F8FAFC;
+        letter-spacing: -0.02em;
+    }
+    .hero-subtitle {
+        font-size: 1.05rem;
+        color: #94A3B8;
+        margin-bottom: 0;
+        line-height: 1.5;
+    }
+    
+    /* Verdict Cards */
+    .verdict-card {
+        border-radius: 14px;
+        padding: 20px 24px;
+        margin-bottom: 20px;
+        border: 1px solid transparent;
+        transition: all 0.2s ease-in-out;
+    }
+    .verdict-healthy {
+        background: #F0FDF4;
+        border-color: #86EFAC;
+        color: #14532D;
+    }
+    .verdict-caution {
+        background: #FFFBEB;
+        border-color: #FDE68A;
+        color: #78350F;
+    }
+    .verdict-warning {
+        background: #FEF2F2;
+        border-color: #FECACA;
+        color: #7F1D1D;
+    }
+    
+    /* Child Safety Banner */
+    .child-safe-box {
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin: 16px 0;
+        border-left: 5px solid;
+    }
+    .child-yes {
+        background: #ECFDF5;
+        border-left-color: #10B981;
+        color: #065F46;
+    }
+    .child-caution {
+        background: #FFFBEB;
+        border-left-color: #F59E0B;
+        color: #92400E;
+    }
+    .child-no {
+        background: #FEF2F2;
+        border-left-color: #EF4444;
+        color: #991B1B;
+    }
+    
+    /* Tag Pills */
+    .badge-pill {
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 9999px;
+        font-size: 0.85rem;
+        font-weight: 600;
+        margin: 3px 4px 3px 0;
+    }
+    .badge-safe {
+        background-color: #DCFCE7;
+        color: #15803D;
+        border: 1px solid #BBF7D0;
+    }
+    .badge-caution {
+        background-color: #FEF3C7;
+        color: #B45309;
+        border: 1px solid #FDE68A;
+    }
+    .badge-avoid {
+        background-color: #FEE2E2;
+        color: #B91C1C;
+        border: 1px solid #FECACA;
+    }
+    .badge-allergen {
+        background-color: #EDE9FE;
+        color: #6D28D9;
+        border: 1px solid #DDD6FE;
+    }
+    
+    /* Stat Metric Box */
+    .metric-card {
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 12px;
+        padding: 16px;
+        text-align: center;
+    }
+    .metric-num {
+        font-size: 2rem;
+        font-weight: 800;
+        color: #0F172A;
+    }
+    .metric-label {
+        font-size: 0.85rem;
+        color: #64748B;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+    }
+    
+    /* Custom Reason Bullet */
+    .reason-item {
+        background: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 12px 16px;
+        margin-bottom: 8px;
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        font-size: 0.95rem;
+        line-height: 1.5;
+        color: #1E293B;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+def get_configured_api_key():
+    """Retrieve API key from environment, secrets, or sidebar."""
+    if "gemini_api_key" in st.session_state and st.session_state.gemini_api_key:
+        return st.session_state.gemini_api_key
+    if os.getenv("GEMINI_API_KEY"):
+        return os.getenv("GEMINI_API_KEY")
+    if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
+        return st.secrets["GEMINI_API_KEY"]
+    return None
+
+
+# Sidebar Controls
+with st.sidebar:
+    st.markdown("### ⚙️ Scanner Settings")
+    st.caption("👤 **Operator:** AGENT S")
+    
+    sidebar_api_key = st.text_input(
+        "Gemini API Key",
+        type="password",
+        value=get_configured_api_key() or "",
+        help="Get a free Gemini API key from https://aistudio.google.com/",
+        placeholder="AIzaSy...",
+    )
+    if sidebar_api_key:
+        st.session_state.gemini_api_key = sidebar_api_key
+        os.environ["GEMINI_API_KEY"] = sidebar_api_key
+
+    model_option = st.selectbox(
+        "Gemini Multimodal Model",
+        options=["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite"],
+        index=0,
+        help="Gemini Flash provides ultra-fast multimodal vision and toxicology reasoning."
+    )
+    
+    strictness_mode = st.radio(
+        "Evaluation Focus",
+        options=["Standard", "Pediatric & Baby Safe", "Clean / Non-Toxic Only"],
+        index=0,
+        help="Adjusts sensitivity of chemical flags and allergen detection."
+    )
+    
+    st.markdown("---")
+    st.markdown("""
+    **About this tool:**
+    This app uses Google's `google-genai` SDK and Gemini Flash to analyze ingredient labels from food snacks, drinks, soaps, cleansers, and cosmetics.
+    
+    **Evaluations include:**
+    - 🟢/🔴 Overall Safety Rating
+    - 👶 Pediatric Child-Safety Audit
+    - ⚠️ Endocrine disruptors, harsh sulfates (SLS), parabens, artificial dyes, MSG, and preservatives
+    - 🌿 Beneficial botanicals & actives
+    """)
+
+
+# Main Header
+st.markdown("""
+<div class="hero-container">
+    <div class="hero-title">🥗 Good Food: Ingredient Safety Expert</div>
+    <div class="hero-subtitle">Capture any food, beverage, or soap ingredient label with your camera. Instantly receive an expert toxicology breakdown, child-safety rating, and health verdict.</div>
+</div>
+""", unsafe_allow_html=True)
+
+# API Key Validation Check
+active_key = get_configured_api_key()
+if not active_key:
+    st.warning("🔑 **Gemini API Key Required:** Please enter your Gemini API Key in the left sidebar to start scanning.")
+
+
+# Input Tabs
+tab_camera, tab_upload, tab_samples = st.tabs([
+    "📸 Live Camera Capture",
+    "📁 Upload Image",
+    "🧪 Test Sample Labels"
+])
+
+selected_image = None
+image_source_label = ""
+
+with tab_camera:
+    st.markdown("##### Point your webcam/phone camera clearly at the ingredient list:")
+    cam_img = st.camera_input("Snap Ingredient Label Photo", key="camera_scanner")
+    if cam_img:
+        selected_image = cam_img
+        image_source_label = "Camera Snapshot"
+
+with tab_upload:
+    st.markdown("##### Or upload an image from your device:")
+    uploaded_file = st.file_uploader(
+        "Choose an image of an ingredient label",
+        type=["jpg", "jpeg", "png", "webp"],
+        key="file_uploader"
+    )
+    if uploaded_file and not selected_image:
+        selected_image = uploaded_file
+        image_source_label = "Uploaded File"
+
+with tab_samples:
+    st.markdown("##### Try one of these realistic test label examples:")
+    sample_cols = st.columns(3)
+    
+    sample_paths = {
+        "Baby Oat Soap (Clean)": "samples/baby_oat_soap.jpg",
+        "Processed Snack (Warning)": "samples/processed_snack.jpg",
+        "Harsh Chemical Soap (Warning)": "samples/harsh_chemical_soap.jpg"
+    }
+    
+    for i, (name, path) in enumerate(sample_paths.items()):
+        with sample_cols[i]:
+            if os.path.exists(path):
+                st.image(path, caption=name, use_container_width=True)
+                if st.button(f"Scan {name.split()[0]}", key=f"btn_sample_{i}"):
+                    selected_image = Image.open(path)
+                    image_source_label = f"Sample: {name}"
+            else:
+                st.info(f"Sample '{name}' will be generated shortly.")
+
+
+# Image Preview & Analysis Action
+if selected_image:
+    st.markdown("---")
+    preview_col, action_col = st.columns([1, 2], gap="medium")
+    
+    with preview_col:
+        st.markdown(f"**Captured Label ({image_source_label}):**")
+        if hasattr(selected_image, "getvalue"):
+            st.image(selected_image, use_container_width=True)
+        else:
+            st.image(selected_image, use_container_width=True)
+            
+    with action_col:
+        st.markdown("### Ready to Analyze")
+        st.markdown(
+            "Click below to send the photo to **Gemini Multimodal Flash** acting as an ingredient safety and pediatric toxicology expert."
+        )
+        analyze_btn = st.button("🔬 Analyze Ingredients Now", type="primary", use_container_width=True)
+        
+        if analyze_btn:
+            if not active_key:
+                st.error("Please provide a valid Gemini API Key in the sidebar before analyzing.")
+            else:
+                with st.spinner("🔍 Reading ingredients and evaluating chemical safety..."):
+                    try:
+                        report: ProductSafetyReport = analyze_ingredient_image(
+                            image_input=selected_image,
+                            api_key=active_key,
+                            model_name=model_option,
+                            strictness=strictness_mode,
+                        )
+                        st.session_state.latest_report = report
+                    except Exception as e:
+                        st.error(f"❌ Analysis failed: {str(e)}")
+                        st.info("Tip: Ensure your API key is valid and the image shows readable text.")
+
+
+# Render Analysis Results
+if "latest_report" in st.session_state and st.session_state.latest_report:
+    report: ProductSafetyReport = st.session_state.latest_report
+    
+    st.markdown("---")
+    st.markdown(f"## 📋 Ingredient Safety Audit: {report.product_name or 'Scanned Product'}")
+    
+    # Top Metrics Row
+    m_col1, m_col2, m_col3 = st.columns(3)
+    
+    with m_col1:
+        verdict_class = "verdict-healthy" if report.overall_verdict == "HEALTHY_SAFE" else ("verdict-caution" if report.overall_verdict == "MODERATE_CAUTION" else "verdict-warning")
+        verdict_icon = "🟢" if report.overall_verdict == "HEALTHY_SAFE" else ("🟡" if report.overall_verdict == "MODERATE_CAUTION" else "🔴")
+        verdict_text = report.overall_verdict.replace("_", " ")
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">Overall Safety Rating</div>
+            <div class="metric-num" style="font-size: 1.4rem; margin-top: 6px;">{verdict_icon} {verdict_text}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+    with m_col2:
+        child_icon = "👶✅" if report.child_safe == "YES_SAFE" else ("👶⚠️" if report.child_safe == "CAUTION_ADVISED" else "👶🚫")
+        child_text = report.child_safe.replace("_", " ")
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">Child Safety Status</div>
+            <div class="metric-num" style="font-size: 1.4rem; margin-top: 6px;">{child_icon} {child_text}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+    with m_col3:
+        score_color = "#16A34A" if report.safety_score >= 7 else ("#D97706" if report.safety_score >= 4 else "#DC2626")
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">Clean Index Score</div>
+            <div class="metric-num" style="color: {score_color};">{report.safety_score} / 10</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+    # Verdict Headline Banner
+    st.markdown(f"""
+    <div class="verdict-card {verdict_class}" style="margin-top: 20px;">
+        <h4 style="margin: 0 0 6px 0;">{verdict_icon} {report.verdict_headline}</h4>
+        <div style="font-size: 0.95rem; opacity: 0.9;">Category: <strong>{report.product_category}</strong></div>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Child-Safe Detailed Callout Box
+    child_box_class = "child-yes" if report.child_safe == "YES_SAFE" else ("child-caution" if report.child_safe == "CAUTION_ADVISED" else "child-no")
+    child_title = "👶 Child-Safe Verified" if report.child_safe == "YES_SAFE" else ("⚠️ Caution for Children & Sensitive Skin" if report.child_safe == "CAUTION_ADVISED" else "🚫 Not Recommended for Children")
+    
+    st.markdown(f"""
+    <div class="child-safe-box {child_box_class}">
+        <h5 style="margin: 0 0 6px 0;">{child_title}</h5>
+        <div style="font-size: 0.95rem; line-height: 1.5;">{report.child_safe_explanation}</div>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Bullet Points: Why this verdict was given
+    st.markdown("### 🔍 Why This Verdict Was Assigned")
+    for reason in report.key_reasons:
+        st.markdown(f"""
+        <div class="reason-item">
+            <span>📌</span>
+            <div>{reason}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+    # Flagged Ingredients vs Beneficial Actives
+    tag_col1, tag_col2 = st.columns(2, gap="medium")
+    
+    with tag_col1:
+        st.markdown("##### ⚠️ Flagged Ingredients of Concern")
+        if report.flagged_ingredients:
+            pills = "".join([f'<span class="badge-pill badge-avoid">{item}</span>' for item in report.flagged_ingredients])
+            st.markdown(pills, unsafe_allow_html=True)
+        else:
+            st.markdown("*(No high-risk toxic chemicals flagged)*")
+            
+        if report.potential_allergens:
+            st.markdown("<div style='margin-top: 12px;'><strong>Allergens & Sensitizers:</strong></div>", unsafe_allow_html=True)
+            allergen_pills = "".join([f'<span class="badge-pill badge-allergen">{item}</span>' for item in report.potential_allergens])
+            st.markdown(allergen_pills, unsafe_allow_html=True)
+
+    with tag_col2:
+        st.markdown("##### 🌿 Wholesome & Beneficial Ingredients")
+        if report.beneficial_ingredients:
+            ben_pills = "".join([f'<span class="badge-pill badge-safe">{item}</span>' for item in report.beneficial_ingredients])
+            st.markdown(ben_pills, unsafe_allow_html=True)
+        else:
+            st.markdown("*(No significant beneficial or active botanical ingredients detected)*")
+
+    # Detailed Ingredient Breakdown Table
+    if report.ingredient_breakdown:
+        st.markdown("---")
+        st.markdown("### 🧪 Full Ingredient Breakdown & Purpose")
+        
+        table_data = []
+        for ing in report.ingredient_breakdown:
+            status_icon = "🟢 Safe" if ing.safety_level == "Safe" else ("🟡 Caution" if ing.safety_level == "Caution" else "🔴 Avoid")
+            table_data.append({
+                "Ingredient": ing.name,
+                "Function / Purpose": ing.purpose_or_function,
+                "Safety Level": status_icon,
+                "Toxicology Notes & Health Implications": ing.details,
+            })
+            
+        st.dataframe(
+            table_data,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    # Expert Recommendations & Alternatives
+    st.markdown("---")
+    rec_col1, rec_col2 = st.columns(2)
+    
+    with rec_col1:
+        st.info(f"**💡 Expert Recommendation:**\n\n{report.recommendation_summary}")
+        
+    with rec_col2:
+        if report.safer_alternatives_tip:
+            st.success(f"**🌿 Healthier Alternatives Tip:**\n\n{report.safer_alternatives_tip}")
+        else:
+            st.success("**🌿 Healthier Alternatives Tip:**\n\nLook for USDA Organic, EWG Verified, or fragrance-free certifications with whole-food ingredients.")
+
+    # Export Report Options
+    with st.expander("📥 Export / Download Safety Report"):
+        json_str = report.model_dump_json(indent=2)
+        st.download_button(
+            label="Download JSON Report",
+            data=json_str,
+            file_name="ingredient_safety_report.json",
+            mime="application/json"
+        )
+        
+        md_export = f"""# Ingredient Safety Report: {report.product_name or 'Product'}
+- **Category:** {report.product_category}
+- **Overall Verdict:** {report.overall_verdict}
+- **Score:** {report.safety_score}/10
+- **Child Safe:** {report.child_safe}
+
+## Child Safety Rationale
+{report.child_safe_explanation}
+
+## Key Reasons
+""" + "\n".join([f"- {r}" for r in report.key_reasons]) + f"""
+
+## Recommendations
+{report.recommendation_summary}
+"""
+        st.download_button(
+            label="Download Markdown Report",
+            data=md_export,
+            file_name="ingredient_safety_report.md",
+            mime="text/markdown"
+        )
