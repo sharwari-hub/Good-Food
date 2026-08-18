@@ -36,7 +36,6 @@ def get_gemini_client(api_key: Optional[str] = None):
     """Initialize and return the Google GenAI client."""
     from google import genai
     
-    # Priority: Explicit argument -> Streamlit secrets / os.environ
     key = api_key or os.getenv("GEMINI_API_KEY")
     if not key:
         raise ValueError(
@@ -74,6 +73,7 @@ def analyze_ingredient_image(
 ) -> ProductSafetyReport:
     """
     Analyze an ingredient label image using Google GenAI SDK and return a structured ProductSafetyReport.
+    Includes automatic model fallbacks for latest Gemini 3 series models.
     """
     client = get_gemini_client(api_key)
     b64_data, mime_type = image_to_base64_and_mime(image_input)
@@ -82,60 +82,64 @@ def analyze_ingredient_image(
 Evaluation mode: {strictness}.
 Act as a Toxicologist and Ingredient Safety Expert. Provide a comprehensive safety audit, overall health rating, child-safety evaluation, and bullet points explaining why."""
 
-    # Schema for structured output
     schema = ProductSafetyReport.model_json_schema()
 
-    # Attempt structured call via client.interactions.create (Interactions API)
-    try:
-        interaction = client.interactions.create(
-            model=model_name,
-            input=[
-                {"type": "text", "text": f"{SYSTEM_PROMPT}\n\n{user_instructions}"},
-                {
-                    "type": "image",
-                    "data": b64_data,
-                    "mime_type": mime_type,
-                },
-            ],
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema,
-            },
-        )
-        
-        raw_text = interaction.output_text
-        if raw_text:
-            return ProductSafetyReport.model_validate_json(raw_text)
-    except Exception as interaction_err:
-        # Fallback to client.models.generate_content if interactions endpoint differs or encounters format variation
-        try:
-            from google.genai import types
-            
-            response = client.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(
-                        data=base64.b64decode(b64_data),
-                        mime_type=mime_type
-                    ),
-                    f"{SYSTEM_PROMPT}\n\n{user_instructions}\n\nYou MUST respond strictly in valid JSON matching this schema:\n{json.dumps(schema)}"
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=ProductSafetyReport,
-                )
-            )
-            if response.text:
-                clean_text = response.text.strip()
-                if clean_text.startswith("```json"):
-                    clean_text = clean_text[7:]
-                if clean_text.endswith("```"):
-                    clean_text = clean_text[:-3]
-                return ProductSafetyReport.model_validate_json(clean_text.strip())
-        except Exception as gen_err:
-            raise RuntimeError(
-                f"Failed to analyze ingredient label with Gemini: {interaction_err} | Fallback error: {gen_err}"
-            ) from interaction_err
+    # Candidate models to try in priority order
+    candidate_models = [model_name, "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]
+    # Remove duplicates while preserving order
+    seen = set()
+    models_to_try = [m for m in candidate_models if not (m in seen or seen.add(m))]
 
-    raise RuntimeError("Received empty response from Gemini model.")
+    last_error = None
+    for model in models_to_try:
+        try:
+            # First try client.interactions.create (Interactions API)
+            interaction = client.interactions.create(
+                model=model,
+                input=[
+                    {"type": "text", "text": f"{SYSTEM_PROMPT}\n\n{user_instructions}"},
+                    {
+                        "type": "image",
+                        "data": b64_data,
+                        "mime_type": mime_type,
+                    },
+                ],
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema,
+                },
+            )
+            raw_text = interaction.output_text
+            if raw_text:
+                return ProductSafetyReport.model_validate_json(raw_text)
+        except Exception as e1:
+            # If interactions API fails, try generate_content fallback on this model
+            try:
+                from google.genai import types
+                response = client.models.generate_content(
+                    model=model,
+                    contents=[
+                        types.Part.from_bytes(
+                            data=base64.b64decode(b64_data),
+                            mime_type=mime_type
+                        ),
+                        f"{SYSTEM_PROMPT}\n\n{user_instructions}\n\nYou MUST respond strictly in valid JSON matching this schema:\n{json.dumps(schema)}"
+                    ],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=ProductSafetyReport,
+                    )
+                )
+                if response.text:
+                    clean_text = response.text.strip()
+                    if clean_text.startswith("```json"):
+                        clean_text = clean_text[7:]
+                    if clean_text.endswith("```"):
+                        clean_text = clean_text[:-3]
+                    return ProductSafetyReport.model_validate_json(clean_text.strip())
+            except Exception as e2:
+                last_error = f"Model {model} failed: {e1} | generate_content fallback: {e2}"
+                continue
+
+    raise RuntimeError(f"Failed to analyze ingredient label with all attempted Gemini models. Last error: {last_error}")

@@ -168,16 +168,13 @@ st.markdown("""
 
 def get_configured_api_key():
     """Retrieve API key from session state, environment, or Streamlit secrets safely."""
-    # 1. Check Streamlit Session State
     if st.session_state.get("gemini_api_key"):
         return str(st.session_state["gemini_api_key"]).strip()
     
-    # 2. Check Environment Variables
     env_key = os.environ.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY")
     if env_key and env_key.strip():
         return env_key.strip()
     
-    # 3. Check Streamlit Cloud Secrets safely
     try:
         if hasattr(st, "secrets") and "GEMINI_API_KEY" in st.secrets:
             sec_key = str(st.secrets["GEMINI_API_KEY"]).strip()
@@ -212,9 +209,9 @@ with st.sidebar:
 
     model_option = st.selectbox(
         "Gemini Multimodal Model",
-        options=["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.6-flash", "gemini-3.5-flash"],
+        options=["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"],
         index=0,
-        help="Gemini Flash provides ultra-fast multimodal vision and toxicology reasoning."
+        help="Gemini 3.6 Flash is Google's latest multimodal vision model for ingredient OCR and toxicology reasoning."
     )
     
     strictness_mode = st.radio(
@@ -227,7 +224,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("""
     **About this tool:**
-    This app uses Google's `google-genai` SDK and Gemini Multimodal Flash to analyze ingredient labels from food snacks, drinks, soaps, cleansers, and cosmetics.
+    This app uses Google's `google-genai` SDK and Gemini 3.6 Flash to analyze ingredient labels from food snacks, drinks, soaps, cleansers, and cosmetics.
     
     **Evaluations include:**
     - 🟢/🔴 Overall Safety Rating
@@ -274,7 +271,7 @@ if not active_key:
                 else:
                     st.error("Please paste a valid key starting with AIzaSy...")
 else:
-    st.success("✅ **Gemini AI Connected & Ready!** Take a photo below to analyze ingredients.")
+    st.success("✅ **Gemini 3.6 Flash Connected & Ready!** Take a photo below to analyze ingredients.")
 
 
 # Input Tabs
@@ -307,14 +304,22 @@ with tab_upload:
 
 with tab_samples:
     st.markdown("##### Try one of these realistic test label examples:")
-    sample_cols = st.columns(3)
     
+    # Auto-generate samples if missing
     sample_paths = {
         "Baby Oat Soap (Clean)": "samples/baby_oat_soap.jpg",
         "Processed Snack (Warning)": "samples/processed_snack.jpg",
         "Harsh Chemical Soap (Warning)": "samples/harsh_chemical_soap.jpg"
     }
     
+    if not os.path.exists("samples/baby_oat_soap.jpg"):
+        try:
+            import generate_samples
+            generate_samples.main()
+        except Exception:
+            pass
+
+    sample_cols = st.columns(3)
     for i, (name, path) in enumerate(sample_paths.items()):
         with sample_cols[i]:
             if os.path.exists(path):
@@ -338,7 +343,7 @@ if selected_image:
     with action_col:
         st.markdown("### Ready to Analyze")
         st.markdown(
-            "Click below to send the photo to **Gemini Multimodal Flash** acting as an ingredient safety and pediatric toxicology expert."
+            f"Click below to send the photo to **{model_option}** acting as an ingredient safety and pediatric toxicology expert."
         )
         analyze_btn = st.button("🔬 Analyze Ingredients Now", type="primary", use_container_width=True)
         
@@ -347,7 +352,7 @@ if selected_image:
             if not current_key:
                 st.error("❌ Please provide a valid Gemini API Key above before analyzing.")
             else:
-                with st.spinner("🔍 Reading ingredients and evaluating chemical safety..."):
+                with st.spinner("🔍 Reading ingredients and evaluating chemical safety with Gemini 3.6 Flash..."):
                     try:
                         report: ProductSafetyReport = analyze_ingredient_image(
                             image_input=selected_image,
