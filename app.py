@@ -162,6 +162,15 @@ st.markdown("""
         line-height: 1.5;
         color: #1E293B;
     }
+    
+    /* Camera Control Box */
+    .camera-control-box {
+        background: #F1F5F9;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-bottom: 16px;
+        border: 1px solid #CBD5E1;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -214,8 +223,20 @@ with st.sidebar:
         help="Gemini 3.6 Flash is Google's latest multimodal vision model for ingredient OCR and toxicology reasoning."
     )
     
+    regulatory_standard = st.selectbox(
+        "Regulatory Safety Standards",
+        options=[
+            "🌐 Global Multi-Standard (FSSAI, US FDA & EU EFSA)",
+            "🇮🇳 Indian Standards (FSSAI & BIS / Ayush)",
+            "🇪🇺 European Union (EU EFSA & EC 1223/2009 - Strictest)",
+            "🇺🇸 US Standards (FDA, CIR & EWG)"
+        ],
+        index=0,
+        help="Select which food and chemical safety authority standards the AI should benchmark against."
+    )
+    
     strictness_mode = st.radio(
-        "Evaluation Focus",
+        "Evaluation Mode",
         options=["Standard", "Pediatric & Baby Safe", "Clean / Non-Toxic Only"],
         index=0,
         help="Adjusts sensitivity of chemical flags and allergen detection."
@@ -223,14 +244,10 @@ with st.sidebar:
     
     st.markdown("---")
     st.markdown("""
-    **About this tool:**
-    This app uses Google's `google-genai` SDK and Gemini 3.6 Flash to analyze ingredient labels from food snacks, drinks, soaps, cleansers, and cosmetics.
-    
-    **Evaluations include:**
-    - 🟢/🔴 Overall Safety Rating
-    - 👶 Pediatric Child-Safety Audit
-    - ⚠️ Endocrine disruptors, harsh sulfates (SLS), parabens, artificial dyes, MSG, and preservatives
-    - 🌿 Beneficial botanicals & actives
+    **Regulatory Benchmarks:**
+    - **🇮🇳 India:** FSSAI & BIS standards with INS numbering (e.g. INS 102, INS 319, INS 621).
+    - **🇺🇸 US:** FDA CFR regulations, GRAS status & CIR cosmetic safety.
+    - **🇪🇺 EU:** European Commission EC 1223/2009 & EFSA (E-numbers & Southampton Six warnings).
     """)
 
 
@@ -271,7 +288,7 @@ if not active_key:
                 else:
                     st.error("Please paste a valid key starting with AIzaSy...")
 else:
-    st.success("✅ **Gemini 3.6 Flash Connected & Ready!** Take a photo below to analyze ingredients.")
+    st.success("✅ **Gemini 3.6 Flash Connected & Ready!** Take or upload a photo below to analyze ingredients.")
 
 
 # Input Tabs
@@ -285,14 +302,26 @@ selected_image = None
 image_source_label = ""
 
 with tab_camera:
-    st.markdown("##### Point your webcam/phone camera clearly at the ingredient list:")
-    cam_img = st.camera_input("Snap Ingredient Label Photo", key="camera_scanner")
-    if cam_img:
-        selected_image = cam_img
-        image_source_label = "Camera Snapshot"
+    st.markdown("""
+    <div class="camera-control-box">
+        <strong>📷 Camera Control:</strong> To conserve battery and prevent unexpected camera activation, click the switch below when you are ready to snap a label.
+    </div>
+    """, unsafe_allow_html=True)
+    
+    # Camera toggle to prevent automatic opening
+    camera_active = st.toggle("Turn On Camera 📷", value=False, key="camera_toggle_btn")
+    
+    if camera_active:
+        st.markdown("##### Point your camera clearly at the ingredient list:")
+        cam_img = st.camera_input("Snap Ingredient Label Photo", key="camera_scanner")
+        if cam_img:
+            selected_image = cam_img
+            image_source_label = "Live Camera Snapshot"
+    else:
+        st.info("🔒 **Camera is currently OFF.** Switch the toggle above to 'Turn On Camera' whenever you want to snap a photo.")
 
 with tab_upload:
-    st.markdown("##### Or upload an image from your device:")
+    st.markdown("##### Or upload an image from your device or gallery:")
     uploaded_file = st.file_uploader(
         "Choose an image of an ingredient label",
         type=["jpg", "jpeg", "png", "webp"],
@@ -300,16 +329,16 @@ with tab_upload:
     )
     if uploaded_file and not selected_image:
         selected_image = uploaded_file
-        image_source_label = "Uploaded File"
+        image_source_label = "Uploaded Image File"
 
 with tab_samples:
-    st.markdown("##### Try one of these realistic test label examples:")
+    st.markdown("##### Try one of these realistic test label examples (Indian / US / EU standards):")
     
     # Auto-generate samples if missing
     sample_paths = {
-        "Baby Oat Soap (Clean)": "samples/baby_oat_soap.jpg",
-        "Processed Snack (Warning)": "samples/processed_snack.jpg",
-        "Harsh Chemical Soap (Warning)": "samples/harsh_chemical_soap.jpg"
+        "Baby Oat Soap (EU/US/FSSAI Safe)": "samples/baby_oat_soap.jpg",
+        "Processed Snack (FSSAI/FDA Warning)": "samples/processed_snack.jpg",
+        "Harsh Chemical Soap (EU/FDA Restricted)": "samples/harsh_chemical_soap.jpg"
     }
     
     if not os.path.exists("samples/baby_oat_soap.jpg"):
@@ -343,7 +372,7 @@ if selected_image:
     with action_col:
         st.markdown("### Ready to Analyze")
         st.markdown(
-            f"Click below to send the photo to **{model_option}** acting as an ingredient safety and pediatric toxicology expert."
+            f"Click below to send the photo to **{model_option}** acting as an ingredient safety and pediatric toxicology expert evaluated against **{regulatory_standard}**."
         )
         analyze_btn = st.button("🔬 Analyze Ingredients Now", type="primary", use_container_width=True)
         
@@ -352,13 +381,14 @@ if selected_image:
             if not current_key:
                 st.error("❌ Please provide a valid Gemini API Key above before analyzing.")
             else:
-                with st.spinner("🔍 Reading ingredients and evaluating chemical safety with Gemini 3.6 Flash..."):
+                with st.spinner(f"🔍 Reading ingredients and auditing against {regulatory_standard} with Gemini 3.6 Flash..."):
                     try:
+                        full_strictness = f"{strictness_mode} ({regulatory_standard})"
                         report: ProductSafetyReport = analyze_ingredient_image(
                             image_input=selected_image,
                             api_key=current_key,
                             model_name=model_option,
-                            strictness=strictness_mode,
+                            strictness=full_strictness,
                         )
                         st.session_state.latest_report = report
                     except Exception as e:
@@ -410,7 +440,7 @@ if "latest_report" in st.session_state and st.session_state.latest_report:
     st.markdown(f"""
     <div class="verdict-card {verdict_class}" style="margin-top: 20px;">
         <h4 style="margin: 0 0 6px 0;">{verdict_icon} {report.verdict_headline}</h4>
-        <div style="font-size: 0.95rem; opacity: 0.9;">Category: <strong>{report.product_category}</strong></div>
+        <div style="font-size: 0.95rem; opacity: 0.9;">Category: <strong>{report.product_category}</strong> | Evaluated Standard: <strong>{regulatory_standard}</strong></div>
     </div>
     """, unsafe_allow_html=True)
     
@@ -491,7 +521,7 @@ if "latest_report" in st.session_state and st.session_state.latest_report:
         if report.safer_alternatives_tip:
             st.success(f"**🌿 Healthier Alternatives Tip:**\n\n{report.safer_alternatives_tip}")
         else:
-            st.success("**🌿 Healthier Alternatives Tip:**\n\nLook for USDA Organic, EWG Verified, or fragrance-free certifications with whole-food ingredients.")
+            st.success("**🌿 Healthier Alternatives Tip:**\n\nLook for FSSAI Jaivik Bharat (Organic India), USDA Organic, or EWG Verified certifications with whole-food ingredients.")
 
     # Export Report Options
     with st.expander("📥 Export / Download Safety Report"):
@@ -505,6 +535,7 @@ if "latest_report" in st.session_state and st.session_state.latest_report:
         
         md_export = f"""# Ingredient Safety Report: {report.product_name or 'Product'}
 - **Category:** {report.product_category}
+- **Standard:** {regulatory_standard}
 - **Overall Verdict:** {report.overall_verdict}
 - **Score:** {report.safety_score}/10
 - **Child Safe:** {report.child_safe}
